@@ -4,6 +4,7 @@
 #include "Job.hpp"
 #include <libslic3r/Thread.hpp>
 #include "libslic3r/Log.hpp"
+#include <wx/thread.h>
 
 namespace Slic3r {
 

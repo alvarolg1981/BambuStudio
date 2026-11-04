@@ -2226,7 +2226,10 @@ void InputIpAddressDialog::on_send_retry()
         wxPostEvent(this, event);
         m_result = 0;
 
-        update_test_msg(_L("IP and Access Code Verified! You may close the window"), true);
+        // BMCU: este callback roda na thread do SendJob; mexer na janela fora da principal derruba o app no macOS 27.
+        CallAfter([this]() {
+            update_test_msg(_L("IP and Access Code Verified! You may close the window"), true);
+        });
     });
 
     m_send_job->start();
