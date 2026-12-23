@@ -2375,7 +2375,7 @@ void SelectMachineDialog::on_cancel(wxCloseEvent &event)
     if (m_mapping_popup.IsShown())
         m_mapping_popup.Dismiss();
 
-    stop_auto_retry_0500_409d(true);
+    disarm_auto_retry_0500_409d("dialog closed");
 
     if (m_print_job) {
         if (m_print_job->is_running()) {
@@ -3648,6 +3648,8 @@ bool SelectMachineDialog::is_auto_retry_0500_409d_ready()
         m_auto_retry_0500_409d_dev_id.empty() ? m_printer_last_select : m_auto_retry_0500_409d_dev_id);
     if (!obj) { return false; }
 
+    if (auto_retry_0500_409d_target() == BmcuRetryGate::Target::Unknown) { return false; }
+
     try {
         return obj->is_connected() && !obj->is_connecting();
     } catch (...) {
@@ -3668,9 +3670,48 @@ void SelectMachineDialog::stop_auto_retry_0500_409d(bool clear_guard)
     m_auto_retry_0500_409d_wait_left    = 0;
 }
 
+void SelectMachineDialog::disarm_auto_retry_0500_409d(const char* reason)
+{
+    BOOST_LOG_TRIVIAL(info) << "BMCU: auto retry disarmed, reason=" << reason;
+    stop_auto_retry_0500_409d(true);
+    m_auto_retry_0500_409d_gate.disarm();
+    m_is_auto_retry_0500_409d_invoke = false;
+    if (auto* dev = wxGetApp().getDeviceManager()) {
+        dev->set_auto_retry_print_ui_callback(nullptr);
+    }
+}
+
+BmcuRetryGate::Target SelectMachineDialog::auto_retry_0500_409d_target() const
+{
+    std::string selected_now;
+    if (auto* dev = wxGetApp().getDeviceManager()) {
+        if (MachineObject* obj = dev->get_selected_machine()) { selected_now = obj->get_dev_id(); }
+    }
+    return m_auto_retry_0500_409d_gate.target(m_printer_last_select, selected_now);
+}
+
+void SelectMachineDialog::EndModal(int retCode)
+{
+    // wxID_OK = envio concluido (Plater::hide_select_machine_dlg). O 050x-409D pode
+    // chegar logo depois, com a janela ja fechada. Qualquer outra saida e desistencia.
+    if (retCode == wxID_OK) {
+        m_auto_retry_0500_409d_gate.sent(BmcuRetryGate::clock::now());
+    } else {
+        disarm_auto_retry_0500_409d("dialog closed");
+    }
+    DPIDialog::EndModal(retCode);
+}
+
 void SelectMachineDialog::on_auto_retry_0500_409d_timer(wxTimerEvent& event)
 {
     if (!m_auto_retry_0500_409d_pending) { return; }
+
+    if (auto_retry_0500_409d_target() == BmcuRetryGate::Target::Other) {
+        disarm_auto_retry_0500_409d("another printer selected");
+        Enable_Send_Button(true);
+        m_status_bar->set_status_text(wxEmptyString);
+        return;
+    }
 
     if (m_auto_retry_0500_409d_wait_left > 0) {
         --m_auto_retry_0500_409d_wait_left;
@@ -3720,16 +3761,15 @@ void SelectMachineDialog::on_send_print()
 {
     BOOST_LOG_TRIVIAL(info) << "print_job: on_ok to send";
     m_is_canceled = false;
+    const bool is_auto_retry = m_is_auto_retry_0500_409d_invoke;
+    m_is_auto_retry_0500_409d_invoke = false;
     Enable_Send_Button(false);
 
     if (m_mapping_popup.IsShown())
         m_mapping_popup.Dismiss();
 
     if ((m_print_type == PrintFromType::FROM_NORMAL || m_print_type == PrintFromType::FROM_PRINT_QUEUE) && m_is_in_sending_mode){
-        if (m_is_auto_retry_0500_409d_invoke) {
-            stop_auto_retry_0500_409d(true);
-            m_is_auto_retry_0500_409d_invoke = false;
-        }
+        if (is_auto_retry) { stop_auto_retry_0500_409d(true); }
         return;
     }
 
@@ -3775,17 +3815,17 @@ void SelectMachineDialog::on_send_print()
     BOOST_LOG_TRIVIAL(info) << "print_job: for send task, current " << KV(log_key::dev_id, m_printer_last_select) << std::endl;
 
     /* BMCU: registra o callback que o DeviceManager chama quando o 050x-409D aparece */
-    if (!m_is_auto_retry_0500_409d_invoke) {
+    if (!is_auto_retry) {
         stop_auto_retry_0500_409d(true);
         m_auto_retry_0500_409d_attempts  = 0;
         m_auto_retry_0500_409d_exhausted = false;
     }
-    m_is_auto_retry_0500_409d_invoke = false;
     {
         const std::string retry_dev_id = m_printer_last_select;
+        const unsigned    retry_id     = is_auto_retry ? m_auto_retry_0500_409d_gate.rearm() : m_auto_retry_0500_409d_gate.arm(retry_dev_id);
         auto retry_callback_queued = std::make_shared<std::atomic<bool>>(false);
         dev->set_auto_retry_print_ui_callback(
-            [token = std::weak_ptr<int>(m_token), this, retry_dev_id, retry_callback_queued](const std::string& dev_id) {
+            [token = std::weak_ptr<int>(m_token), this, retry_dev_id, retry_id, retry_callback_queued](const std::string& dev_id) {
             if (token.expired()) { return false; }
             if (!dev_id.empty() && dev_id != retry_dev_id) { return false; }
 
@@ -3795,9 +3835,17 @@ void SelectMachineDialog::on_send_print()
             }
 
             // Chamado da thread do MQTT: toda mexida em widget vai pela fila da UI.
-            wxGetApp().CallAfter([token, this, dev_id, retry_callback_queued]() {
+            wxGetApp().CallAfter([token, this, dev_id, retry_id, retry_callback_queued]() {
                 retry_callback_queued->store(false, std::memory_order_release);
                 if (token.expired()) { return; }
+                if (!m_auto_retry_0500_409d_gate.allows(retry_id, BmcuRetryGate::clock::now())) {
+                    BOOST_LOG_TRIVIAL(info) << "BMCU: auto retry ignored, send canceled or expired, dev_id=" << dev_id;
+                    return;
+                }
+                if (auto_retry_0500_409d_target() == BmcuRetryGate::Target::Other) {
+                    disarm_auto_retry_0500_409d("another printer selected");
+                    return;
+                }
                 if (m_auto_retry_0500_409d_pending || m_auto_retry_0500_409d_exhausted) { return; }
                 if (m_auto_retry_0500_409d_attempts >= BMCU_AUTO_RETRY_MAX_ATTEMPTS) {
                     m_auto_retry_0500_409d_exhausted = true;
@@ -4247,6 +4295,7 @@ void SelectMachineDialog::on_hotend_slot_edited(wxCommandEvent &evt)
 void SelectMachineDialog::on_print_job_cancel(wxCommandEvent &evt)
 {
     BOOST_LOG_TRIVIAL(info) << "print_job: canceled";
+    disarm_auto_retry_0500_409d("send canceled");
     if (m_print_job && m_print_job->get_print_stage() == PrintingStageFinished)
     {
         wxGetApp().show_dialog(_L("As the print job has been successfully sent, the cancellation will not bring the print job to a halt. If you need to terminate this job, please stop it in 'Device' page."));
@@ -6536,6 +6585,7 @@ void SelectMachineDialog::sys_color_changed()
 bool SelectMachineDialog::Show(bool show)
 {
     if (show) {
+        disarm_auto_retry_0500_409d("dialog opened");
         EnableEditing(true);
         m_options_other->Show();
         m_refresh_timer->Start(LIST_REFRESH_INTERVAL);

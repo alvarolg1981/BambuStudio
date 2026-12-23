@@ -38,6 +38,7 @@
 #include "BBLStatusBar.hpp"
 #include "BBLStatusBarPrint.hpp"
 #include "PrePrintChecker.hpp"
+#include "BmcuRetryGate.hpp"
 #include "Widgets/Label.hpp"
 #include "Widgets/Button.hpp"
 #include "Widgets/StaticBox.hpp"
@@ -357,6 +358,7 @@ private:
     int                                 m_auto_retry_0500_409d_ready_checks{ 0 };
     int                                 m_auto_retry_0500_409d_wait_left{ 0 };
     std::string                         m_auto_retry_0500_409d_dev_id;
+    BmcuRetryGate                       m_auto_retry_0500_409d_gate;
     std::unique_ptr<wxTimer>            m_auto_retry_0500_409d_timer{ nullptr };
     std::vector<MachineObject*>         m_list;
     std::vector<FilamentInfo>           m_filaments;
@@ -584,6 +586,9 @@ public:
     void on_auto_retry_0500_409d_timer(wxTimerEvent& event);
     bool is_auto_retry_0500_409d_ready();
     void stop_auto_retry_0500_409d(bool clear_guard);
+    void disarm_auto_retry_0500_409d(const char* reason);
+    BmcuRetryGate::Target auto_retry_0500_409d_target() const;
+    void EndModal(int retCode) override;
     void Enable_Auto_Refill(bool enable);
     void on_send_print();
     void clear_ip_address_config(wxCommandEvent& e);

@@ -616,6 +616,7 @@ set(SLIC3R_GUI_SOURCES
     GUI/SkipPartCanvas.hpp
     GUI/ModelMall.hpp
     GUI/ModelMall.cpp
+    GUI/BmcuRetryGate.hpp
     GUI/SelectMachine.hpp
     GUI/SelectMachine.cpp
     GUI/PrePrintChecker.hpp
